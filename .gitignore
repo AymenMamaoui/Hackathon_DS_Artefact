@@ -2,3 +2,10 @@
 *.pyc
 actions_log.jsonl
 .env
+models.pkl
+banking_data
+models.pkl
+pred_*.jsonl
+stress.jsonl
+actions_log.jsonl
+partie-a.zip
