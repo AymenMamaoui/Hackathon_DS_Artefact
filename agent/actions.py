@@ -20,7 +20,7 @@ from pathlib import Path
 try:
     import bank_tools
 except ImportError:  # agent/ est à côté de banking_data/
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "banking_data"))
+    sys.path.append(str(Path(__file__).resolve().parent.parent / "banking_data"))
     import bank_tools
 
 AMOUNT_ESCALATION_MAD = 10_000
