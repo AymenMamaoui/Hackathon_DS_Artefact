@@ -100,10 +100,52 @@ def _norm(value, kind: str = "name") -> str:
 
 
 # --------------------------------------------------------------------------- #
+# verify_identity() : appelée par la conversation DÈS que nom + CIN + téléphone #
+# sont connus, avant de demander le reste et avant toute action.               #
+# Lecture seule (find_customer) : aucun effet irréversible.                    #
+# --------------------------------------------------------------------------- #
+def verify_identity(declaration: dict, customer: dict | None = None) -> dict:
+    """-> {"ok", "reason", "customer", "call"}
+    reason : None | "cin_missing" | "cin_not_found" | "mismatch" (ni nom ni téléphone)
+             | "card_not_owned" (les 4 chiffres donnés ne sont pas une carte du client)
+    customer : fiche de find_customer (réutilisée par act() pour ne pas rappeler l'outil)
+    call     : l'appel d'outil fait ici (pour l'affichage), ou None si customer était fourni
+    """
+    src = declaration.get("fields") or declaration
+    decl = {k: src.get(k) for k in FIELDS}
+    out = {"ok": False, "reason": None, "customer": customer, "call": None}
+    if not decl["cin"]:
+        out["reason"] = "cin_missing"
+        return out
+    if customer is None:
+        try:
+            customer = bank_tools.find_customer(decl["cin"])
+        except Exception as e:  # la démo ne doit jamais planter
+            customer = {"found": False, "error": f"{type(e).__name__}: {e}"}
+        out["customer"] = customer
+        out["call"] = {"tool": "find_customer", "args": [decl["cin"]], "result": customer}
+    if not customer or not customer.get("found"):
+        out["reason"] = "cin_not_found"
+        return out
+    name_ok = bool(decl["full_name"]) and _norm(decl["full_name"]) == _norm(customer.get("full_name"))
+    phone_ok = bool(decl["phone"]) and _norm(decl["phone"], "phone") == _norm(customer.get("phone"), "phone")
+    if not (name_ok or phone_ok):
+        out["reason"] = "mismatch"
+        return out
+    if decl["card_last4"]:
+        cards = {_norm(c.get("last4"), "last4") for c in customer.get("cards") or []}
+        if _norm(decl["card_last4"], "last4") not in cards:
+            out["reason"] = "card_not_owned"
+            return out
+    out["ok"] = True
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # act()                                                                        #
 # --------------------------------------------------------------------------- #
 def act(declaration: dict, today: str, lang: str | None = None,
-        cin_retries_left: int = 0) -> dict:
+        cin_retries_left: int = 0, customer: dict | None = None) -> dict:
     """Applique les règles de la banque et appelle les outils.
 
     declaration      : les 8 champs validés par B (à plat, ou sous la clé "fields").
@@ -138,7 +180,8 @@ def act(declaration: dict, today: str, lang: str | None = None,
         result["message"] = _msg("advisor", lang)
         return result
 
-    cust = call("find_customer", decl["cin"])
+    # customer déjà obtenu par verify_identity pendant la conversation : pas de 2e appel
+    cust = customer if customer and customer.get("found") else call("find_customer", decl["cin"])
     if not cust or not cust.get("found"):
         if cin_retries_left > 0:
             actions.clear()           # rien d'irréversible n'a été fait
@@ -150,13 +193,9 @@ def act(declaration: dict, today: str, lang: str | None = None,
         result["message"] = _msg("advisor", lang)
         return result
 
-    name_ok = bool(decl["full_name"]) and _norm(decl["full_name"]) == _norm(cust.get("full_name"))
-    phone_ok = bool(decl["phone"]) and _norm(decl["phone"], "phone") == _norm(cust.get("phone"), "phone")
-    cards = {_norm(c.get("last4"), "last4") for c in cust.get("cards") or []}
+    # on revérifie toujours ici (défense en profondeur) : act() ne fait confiance à personne
     last4 = _norm(decl["card_last4"], "last4") if decl["card_last4"] else None
-    card_ok = last4 in cards if last4 else True
-
-    if not ((name_ok or phone_ok) and card_ok):
+    if not verify_identity(decl, cust)["ok"]:
         escalate("identity/card mismatch")
         result["message"] = _msg("advisor", lang)
         return result
@@ -197,4 +236,4 @@ def act(declaration: dict, today: str, lang: str | None = None,
     return result
 
 
-__all__ = ["act", "detect_lang", "_norm"]
+__all__ = ["act", "verify_identity", "detect_lang", "_norm"]

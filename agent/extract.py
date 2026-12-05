@@ -130,7 +130,7 @@ _TYPE_RULES = [
     ("stolen_card",
      r"t?sr[a]?9|sar9|سرق|تسرق|vol[ée]|\bvol\b|kriss|كريسا|tgriss|grissa|دوها|dawha|daw?houli|chefra|شفار|stolen"),
     ("lost_card",
-     r"da3[ae]t|dia3|di3t|ضاع|ضيع|perdu|perte|disparu|tl[ae]f(?:at|et|t)\b|تلف|ta7[e]?t|taht|طاحت|"
+     r"da3[ae]t|dia3|di3t|ضاع|ضيع|perdu|perte|disparu|t[ae]?l[ae]?f(?:at|et|t)\b|تلف|ta7[e]?t|taht|طاحت|"
      r"ma\s*l9it(?:ha|hach)|ما\s*لقيتهاش|lost"),
 ]
 _TYPE_RX = [(t, re.compile(rx, re.IGNORECASE)) for t, rx in _TYPE_RULES]
@@ -192,8 +192,10 @@ _FOUR = re.compile(r"(?<!\d)(\d{4})(?!\d|[.,]\d|\s*(?:dh|mad|dirham|درهم))",
 def find_last4(text: str):
     found = None
     for m in _CARD_CUE.finditer(text):
-        win = text[m.end():m.end() + 30]
+        win = text[m.end():m.end() + 45]           # fenêtre large : ne pas couper 0722127396 en "0722"
         d = _FOUR.search(win)
+        if d and d.start() > 30:
+            d = None
         # une année de date (18/09/2026, 2026-09-18, "fi 2026") n'est pas un numéro de carte
         is_year = d and re.fullmatch(r"(19|20)\d\d", d.group(1)) and (
             re.search(r"[/\-]\s*$", win[:d.start()]) or re.match(r"\s*[/\-]\d", win[d.end():])

@@ -66,6 +66,25 @@ DONE = {"arabic": "شكرا، تسجلات الشكاية ديالك. غادي �
 UPDATED = {"arabic": "مزيان، صححت المعلومات. ", "arabizi": "Mzyan, s777t l ma3loumat. ",
            "french": "C'est noté, j'ai corrigé l'information. "}
 
+# Vérification d'identité (dès que nom + CIN + téléphone sont connus)
+IDENTITY_FIELDS = ("full_name", "cin", "phone")
+ID_MESSAGES = {
+    "verified": {"arabic": "شكرا، تأكدنا من الهوية ديالك. ",
+                 "arabizi": "Choukran, t2akkedna men l'identité dyalek. ",
+                 "french": "Merci, votre identité est vérifiée. "},
+    "cin_not_found": {"arabic": "ما لقيناش شي كليان بهاد رقم البطاقة الوطنية. ",
+                      "arabizi": "Ma l9inach chi client b had numéro CIN. ",
+                      "french": "Je ne trouve aucun client avec ce numéro de CIN. "},
+    "mismatch": {"arabic": "هاد المعلومات ما متطابقاش مع الملف ديالنا. ",
+                 "arabizi": "Had l ma3loumat ma mtab9inch m3a l dossier dyalna. ",
+                 "french": "Ces informations ne correspondent pas à nos dossiers. "},
+    "card_not_owned": {"arabic": "هاد البطاقة ما مربوطاش بالحساب ديالك. ",
+                       "arabizi": "Had la carte ma kaynach f l compte dyalek. ",
+                       "french": "Cette carte n'est pas rattachée à votre compte. "},
+}
+# champ à redemander quand la vérification échoue
+ID_RETRY_FIELD = {"cin_not_found": "cin", "mismatch": "cin", "card_not_owned": "card_last4"}
+
 _FR_HINTS = re.compile(r"\b(je|j'|ma|mon|carte|bonjour|bonsoir|merci|c'était|est|une|le|la|les|virement|hier|jours)\b",
                        re.IGNORECASE)
 _DARIJA_LATIN = re.compile(r"\b(dyali|dyal|liya|smiti|lbare7|9bel|3afak|w9a3|tsr9at|da3et|numro|tilifon|ana|wach|bghit|ta7t|taht|t7at|liya|leya|lia|dyalk|3tini)\b|\d[a-z]|[a-z][379]",
@@ -89,14 +108,19 @@ def detect_style(text, default="arabizi"):
 # --------------------------------------------------------------- conversation
 class Conversation:
     MAX_ASKS_PER_FIELD = 2     # après 2 échecs sur le même champ, on passe la main (escalade côté C)
+    MAX_ID_FAILS = 2           # après 2 vérifications d'identité ratées : C escalade
 
-    def __init__(self, extract_fn=None, today=None, act_fn=None):
+    def __init__(self, extract_fn=None, today=None, act_fn=None, verify_fn=None):
         """
         extract_fn(user_turns, today) -> {"status", "fields", ...}  : fonction de la Personne A
         act_fn(declaration, today)    -> dict avec "message"          : fonction de la Personne C (optionnel)
+        verify_fn(declaration)        -> {"ok", "reason", "customer"} : vérif d'identité de C (optionnel)
+            appelée dès que nom + CIN + téléphone sont connus ; tant qu'elle n'est pas OK,
+            AUCUNE action n'est lancée.
         """
         self.extract_fn = extract_fn
         self.act_fn = act_fn
+        self.verify_fn = verify_fn
         self.today = today or dt.date.today().isoformat()
         self.reset()
 
@@ -108,6 +132,12 @@ class Conversation:
         self.asks = {}                 # nb de fois où chaque champ a été demandé
         self.done = False
         self.action_result = None
+        self.identity = None           # None (pas encore vérifiée) | "verified" | raison de l'échec
+        self.customer = None           # fiche find_customer, réutilisée par C
+        self.id_event = None           # ce qui s'est passé CE tour-ci (pour l'UI / Atlas)
+        self.id_fails = {}             # échecs par champ redemandé (cin / card_last4)
+        self.rejected = {}             # valeurs refusées par la vérif : jamais reprises
+        self._id_checked = None        # valeurs déjà vérifiées (on ne rappelle pas l'outil pour rien)
 
     # -- état lisible par C et par l'UI
     @property
@@ -158,9 +188,21 @@ class Conversation:
         for f, v in unsolicited.items():
             if self.decl[f] is None:
                 self.decl[f] = v
+        # l'extraction relit TOUTE la conversation : une valeur déjà connue n'est remplacée
+        # que si la nouvelle vient du message courant (sinon un vieux CIN faux reviendrait)
+        current = {}
+        if self.extract_fn and any(self.decl.values()):
+            try:
+                current = (self.extract_fn([message], self.today) or {}).get("fields") or {}
+            except Exception:
+                current = {}
         for f in FIELDS:
-            if new_fields[f] is not None and f not in correction:
-                self.decl[f] = new_fields[f]
+            v = new_fields[f]
+            if v is None or f in correction or v in self.rejected.get(f, ()):
+                continue
+            if self.decl[f] is not None and v != self.decl[f] and current.get(f) is None:
+                continue
+            self.decl[f] = v
         if direct is not None:
             self.decl[self.pending] = direct
         for f, v in correction.items():
@@ -179,8 +221,37 @@ class Conversation:
         elif changed:
             prefix = UPDATED[self.style]
 
-        # 7) complet -> on confirme et on passe la main à C
+        # 7) vérification d'identité AVANT tout le reste (et avant toute action)
+        self.id_event = None
+        if self.verify_fn and not self.done and all(self.decl[f] for f in IDENTITY_FIELDS):
+            key = tuple(self.decl[f] for f in IDENTITY_FIELDS) + (self.decl["card_last4"],)
+            if key != self._id_checked:
+                self._id_checked = key
+                res = self.verify_fn(dict(self.decl)) or {}
+                if res.get("ok"):
+                    if self.identity != "verified":
+                        self.id_event = "verified"
+                        prefix = ID_MESSAGES["verified"][self.style]
+                    self.identity, self.customer = "verified", res.get("customer")
+                else:
+                    reason = res.get("reason") or "mismatch"
+                    self.identity = self.id_event = reason
+                    self.customer = None
+                    retry = ID_RETRY_FIELD.get(reason, "cin")
+                    self.id_fails[retry] = self.id_fails.get(retry, 0) + 1
+                    if self.id_fails[retry] >= self.MAX_ID_FAILS:
+                        # on n'insiste plus : C escalade vers un conseiller (identité non confirmée)
+                        self.done, self.pending = True, None
+                        return ID_MESSAGES[reason][self.style] + self._finish()
+                    self.rejected.setdefault(retry, set()).add(self.decl[retry])
+                    self.decl[retry] = None                 # on redemande ce champ
+                    self.asks[retry] = 0
+                    return ID_MESSAGES[reason][self.style] + self._ask_next()
+
+        # 8) complet -> on confirme et on passe la main à C (seulement si identité vérifiée)
         if not self.missing:
+            if self.verify_fn and self.identity != "verified" and not self.done:
+                return prefix + self._ask_next()
             if self.done and not changed:
                 return DONE[self.style]
             self.done = True
