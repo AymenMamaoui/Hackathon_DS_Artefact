@@ -136,6 +136,15 @@ def cin_faux_puis_corrige_ne_revient_pas():
     assert "block_card" in tools and "escalate_to_human" not in tools, tools
 
 
+@scenario
+def nom_sans_la_suite_et_date_mal_ecrite():
+    # conversation réelle : le nom ne doit pas avaler « taht leya labrh », « labrh » = hier
+    _, outs, _ = run(["salam ana othmane cin dyale bs28367", "SMITI OTHMANE BOUDI taht leya labrh"])
+    st = outs[-1]["state"]["fields"]
+    assert st["full_name"] == "OTHMANE BOUDI", st
+    assert st["incident_type"] == "lost_card" and st["incident_date"] == "2026-09-30", st
+
+
 if __name__ == "__main__":
     ok = 0
     for fn in SCENARIOS:

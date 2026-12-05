@@ -103,7 +103,8 @@ def _before_yesterday(m, today):
     return today - dt.timedelta(days=2)
 
 
-@_rule(_B + r"(lbare7|lbar7|lbara7|lbari7|البارح|البارحة|hier)" + _E)
+# fautes de frappe courantes : labrh, lbarh, lbareh, lbarha, labare7, l bare7…
+@_rule(_B + r"(l\s?a?ba?r[aei]?[7h]a?|البارح|البارحة|hier)" + _E)
 def _yesterday(m, today):
     return today - dt.timedelta(days=1)
 
