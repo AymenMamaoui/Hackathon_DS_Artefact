@@ -3,6 +3,8 @@
     python3 app.py                 # chaîne complète A -> B -> C
     python3 app.py --today 2026-10-01
     python3 app.py --manual        # teste seulement C : on colle une déclaration JSON
+    ATLAS_URL=http://localhost:8000 python3 app.py   # réponses formulées par Atlas-Chat
+    python3 app.py --no-atlas      # réponses du code uniquement
 
 Commandes : /new (nouveau client + reset), /log (voir actions_log.jsonl), /quit
 """
@@ -19,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / "banking_data"))  # en DERNIER : banking_data/agent ne doit pas masquer notre agent/
 
 import bank_tools  # noqa: E402
-from agent.actions import act, detect_lang  # noqa: E402
+from agent.actions import act  # noqa: E402
 
 LOG_CANDIDATES = [Path.cwd() / "actions_log.jsonl", ROOT / "actions_log.jsonl",
                   ROOT / "banking_data" / "actions_log.jsonl"]
@@ -51,22 +53,10 @@ def show_log():
     print(f"{GREY}(aucun actions_log.jsonl){END}")
 
 
-def make_conversation(today: str, last_user: dict, last_result: dict):
-    from agent.dialogue import Conversation  # B
-    from agent.extract import extract        # A
-
-    def act_fn(declaration, today_):
-        # Langue du client = celle de son dernier message
-        res = act(declaration, today_, lang=detect_lang(last_user.get("text")))
-        last_result["res"] = res
-        return res
-
-    return Conversation(extract_fn=extract, today=today, act_fn=act_fn)
-
-
-def run_full(today: str):
-    last_user, last_result = {}, {}
-    conv = make_conversation(today, last_user, last_result)
+def run_full(today: str, use_atlas: bool = True, show_state: bool = True):
+    from agent.responder import Agent  # A (regex) -> B (dialogue) -> C (act) -> Atlas (réponse)
+    agent = Agent(today=today, use_atlas=use_atlas)
+    print(f"{GREY}Atlas : {'ON (' + (agent.responder.url or agent.responder.model) + ')' if agent.responder else 'OFF (réponses du code)'}{END}\n")
     while True:
         try:
             msg = input(f"{BOLD}client> {END}").strip()
@@ -82,17 +72,17 @@ def run_full(today: str):
             continue
         if msg == "/new":
             clean_start()
-            conv = make_conversation(today, last_user, last_result)
+            agent.reset()
             print(f"{GREY}(nouveau client, base réinitialisée){END}")
             continue
-        last_user["text"] = msg
-        last_result.clear()
-        reply = conv.step(msg)
-        if "res" in last_result:
-            show_actions(last_result["res"])
-        if isinstance(reply, dict):  # selon l'implémentation de B
-            reply = reply.get("reply") or reply.get("message")
-        print(f"{BOLD}agent > {END}{reply}\n")
+        out = agent.step(msg)
+        if show_state:
+            s = out["state"]
+            known = {k: v for k, v in s["fields"].items() if v is not None}
+            print(f"{GREY}  status={s['status']}  missing={s['missing']}  connu={json.dumps(known, ensure_ascii=False)}{END}")
+        if out["action"]:
+            show_actions(out["action"])
+        print(f"{BOLD}agent > {END}{out['reply']}\n")
 
 
 def run_manual(today: str):
@@ -130,6 +120,8 @@ def main():
     ap.add_argument("--today", default=date.today().isoformat())
     ap.add_argument("--manual", action="store_true", help="tester C seul (sans A/B)")
     ap.add_argument("--keep-log", action="store_true", help="ne pas vider le log au démarrage")
+    ap.add_argument("--no-atlas", action="store_true", help="réponses du code, sans Atlas-Chat")
+    ap.add_argument("--quiet", action="store_true", help="ne pas afficher l'état JSON à chaque tour")
     args = ap.parse_args()
 
     if not args.keep_log:
@@ -140,7 +132,7 @@ def main():
         run_manual(args.today)
         return
     try:
-        run_full(args.today)
+        run_full(args.today, use_atlas=not args.no_atlas, show_state=not args.quiet)
     except ImportError as e:
         print(f"{YELLOW}A ou B pas encore prêts ({e}). Passage en mode --manual.{END}")
         run_manual(args.today)

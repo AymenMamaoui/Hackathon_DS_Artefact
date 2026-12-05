@@ -68,7 +68,7 @@ UPDATED = {"arabic": "مزيان، صححت المعلومات. ", "arabizi": "M
 
 _FR_HINTS = re.compile(r"\b(je|j'|ma|mon|carte|bonjour|bonsoir|merci|c'était|est|une|le|la|les|virement|hier|jours)\b",
                        re.IGNORECASE)
-_DARIJA_LATIN = re.compile(r"\b(dyali|dyal|liya|smiti|lbare7|9bel|3afak|w9a3|tsr9at|da3et|numro|tilifon|ana|wach|bghit)\b|\d[a-z]|[a-z][379]",
+_DARIJA_LATIN = re.compile(r"\b(dyali|dyal|liya|smiti|lbare7|9bel|3afak|w9a3|tsr9at|da3et|numro|tilifon|ana|wach|bghit|ta7t|taht|t7at|liya|leya|lia|dyalk|3tini)\b|\d[a-z]|[a-z][379]",
                            re.IGNORECASE)
 
 
