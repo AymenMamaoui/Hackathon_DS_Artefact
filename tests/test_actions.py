@@ -75,7 +75,7 @@ def _fake_module():
 
 
 if REAL:
-    sys.path.insert(0, str(ROOT / "banking_data"))
+    sys.path.append(str(ROOT / "banking_data"))  # après ROOT : ne pas masquer agent/
     import bank_tools
 else:
     bank_tools = sys.modules["bank_tools"] = _fake_module()

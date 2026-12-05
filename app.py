@@ -15,7 +15,8 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "banking_data"))
+sys.path.insert(0, str(ROOT))
+sys.path.append(str(ROOT / "banking_data"))  # en DERNIER : banking_data/agent ne doit pas masquer notre agent/
 
 import bank_tools  # noqa: E402
 from agent.actions import act, detect_lang  # noqa: E402
