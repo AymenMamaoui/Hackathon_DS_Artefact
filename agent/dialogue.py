@@ -111,9 +111,10 @@ ID_MESSAGES = {
 # champ à redemander quand la vérification échoue
 ID_RETRY_FIELD = {"cin_not_found": "cin", "mismatch": "cin", "card_not_owned": "card_last4"}
 
-_FR_HINTS = re.compile(r"\b(je|j'|ma|mon|carte|bonjour|bonsoir|merci|c'était|est|une|le|la|les|virement|hier|jours)\b",
+# « la carte », « virement » se disent aussi en darija : ce ne sont pas des indices de français
+_FR_HINTS = re.compile(r"\b(je|j'|mon|bonjour|bonsoir|merci|c'était|est|une|le|les|hier|jours|mes|du|pas|ai|été)\b",
                        re.IGNORECASE)
-_DARIJA_LATIN = re.compile(r"\b(dyali|dyal|liya|smiti|lbare7|9bel|3afak|w9a3|tsr9at|da3et|numro|tilifon|ana|wach|bghit|ta7t|taht|t7at|liya|leya|lia|dyalk|3tini)\b|\d[a-z]|[a-z][379]",
+_DARIJA_LATIN = re.compile(r"\b(salam|slm|ssalam|choukran|chokran|leya|lya|dyal|dyal|liya|smiti|lbare7|9bel|3afak|w9a3|tsr9at|da3et|numro|tilifon|ana|wach|bghit|ta7t|taht|t7at|liya|leya|lia|dyalk|3tini)\b|\d[a-z]|[a-z][379]",
                            re.IGNORECASE)
 
 
