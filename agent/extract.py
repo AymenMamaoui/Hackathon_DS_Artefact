@@ -3,11 +3,11 @@
     extract(user_turns, today) -> {"status", "fields", "missing"}
 
 On lit TOUTE la conversation (tous les messages client) à chaque tour.
-Règles :
-  - la DERNIÈRE valeur mentionnée gagne (autocorrections « la la, ghlett... »)
-  - pas d'indice sûr => null (une valeur fausse coûte plus cher qu'une valeur absente)
-  - les formats / dates / villes réutilisent les règles de B (agent/validate.py, agent/dates.py)
-Le résultat passe ensuite par validate() de B : c'est un BROUILLON.
+  1. normalize_numbers() : chiffres et montants dictés -> chiffres
+     (« sifr setta jouj ... » -> 062..., « alf w tes3mya w khamsin dirham » -> 1950 dirham)
+  2. un extracteur par champ ; la DERNIÈRE valeur gagne (autocorrections)
+  3. pas d'indice sûr => null (une valeur fausse coûte plus cher qu'une valeur absente)
+Le résultat passe ensuite par validate() de B (agent/validate.py) : c'est un BROUILLON.
 """
 from __future__ import annotations
 
@@ -16,46 +16,144 @@ import re
 from banking_schema import FIELDS, required_fields
 
 from agent.dates import find_date
-from agent.validate import clean_city, clean_last4, clean_name, parse_amount, parse_single
+from agent.validate import clean_city, clean_last4, clean_name, is_balance, parse_amount, parse_single
 
-# --------------------------------------------------------------- incident_type
-# (regex, type). Pour chaque type on retient la position de la DERNIÈRE mention.
+_PUNCT = ".,;:!?،؟\"'()"
+
+# =============================================================================
+# 1. Nombres dictés
+# =============================================================================
+DIGIT_WORDS = {
+    0: "sifr sefr zero zéro صفر", 1: "wahed wa7ed wahd wa7d wa7id واحد", 2: "jouj juj zouj joj jooj جوج زوج",
+    3: "tlata tlat tlate tlta تلاتة ثلاثة", 4: "reb3a rb3a rab3a arba3a ربعة اربعة أربعة",
+    5: "khamsa khmsa khamssa خمسة", 6: "setta stta sitta sta ستة", 7: "seb3a sb3a sab3a saba3a سبعة",
+    8: "tmenya tmnya tmanya tmaniya tamanya تمنية ثمانية", 9: "tes3a ts3a tis3a tissa تسعة",
+}
+_DIGIT = {w: d for d, ws in DIGIT_WORDS.items() for w in ws.split()}
+
+_THOUSAND_MULT = {**{w: 2 for w in "jouj juj جوج زوج".split()},
+                  **{w: 3 for w in "tlatt tlat tlatat تلت".split()},
+                  **{w: 4 for w in "reb3at rb3at rab3at ربع".split()},
+                  **{w: 5 for w in "khamsat khmsat خمس".split()},
+                  **{w: 6 for w in "sttat settat sitat ست".split()},
+                  **{w: 7 for w in "seb3at sb3at sab3at سبع".split()},
+                  **{w: 8 for w in "tmenyat tmnyat tmanyat تمن".split()},
+                  **{w: 9 for w in "tes3at ts3at tis3at تسع".split()},
+                  **{w: 10 for w in "3achrat 3chrat عشر".split()}}
+_ALAF = set("alaf alaaf آلاف الاف ألاف".split())
+_KILO = {**{w: 1000 for w in "alf alef ألف الف".split()}, **{w: 2000 for w in "alfin alfayn ألفين الفين".split()}}
+_HUNDREDS = {**{w: 100 for w in "mya miya meya مية ميا".split()}, **{w: 200 for w in "mitin mitine ميتين".split()},
+             **{w: 300 for w in "tlatmya tltmya تلتمية".split()}, **{w: 400 for w in "rb3mya reb3mya ربعمية".split()},
+             **{w: 500 for w in "khamsmya khmsmya خمسمية".split()}, **{w: 600 for w in "sttmya settmya ستمية".split()},
+             **{w: 700 for w in "seb3mya sb3mya سبعمية".split()}, **{w: 800 for w in "tmenmya tmnmya تمنمية".split()},
+             **{w: 900 for w in "tes3mya ts3mya تسعمية".split()}}
+_TENS = {**{w: 20 for w in "3chrin 3achrin عشرين".split()}, **{w: 30 for w in "tlatin تلاتين".split()},
+         **{w: 40 for w in "rb3in reb3in ربعين".split()}, **{w: 50 for w in "khamsin khmsin خمسين".split()},
+         **{w: 60 for w in "sttin settin ستين".split()}, **{w: 70 for w in "seb3in sb3in سبعين".split()},
+         **{w: 80 for w in "tmanin tmenin تمانين".split()}, **{w: 90 for w in "tes3in ts3in تسعين".split()}}
+_CONNECT = {"w", "o", "و"}
+_CURRENCY = set("dirham dirhams dh dhs mad درهم دراهم".split())
+
+
+def _core(tok: str) -> str:
+    return tok.strip(_PUNCT).lower()
+
+
+def _word(tok: str, table) -> str | None:
+    """Mot présent dans la table, en acceptant le « و » collé (« وخمسين »)."""
+    c = _core(tok)
+    if c in table:
+        return c
+    if c.startswith("و") and c[1:] in table:
+        return c[1:]
+    return None
+
+
+def normalize_numbers(text: str) -> str:
+    if "\n" in text:                          # ligne par ligne : les retours à la ligne comptent pour B
+        return "\n".join(normalize_numbers(line) for line in text.split("\n"))
+    words = text.split()
+    out, i = [], 0
+    while i < len(words):
+        # --- suite de >= 8 chiffres dictés (téléphone, CIN...) -> chiffres collés
+        j = i
+        while j < len(words) and _core(words[j]) in _DIGIT:
+            j += 1
+        if j - i >= 8:
+            digits = "".join(str(_DIGIT[_core(w)]) for w in words[i:j])
+            out.append(digits + words[j - 1][len(words[j - 1].rstrip(_PUNCT)):])
+            i = j
+            continue
+        # --- montant en lettres suivi d'une devise -> nombre
+        total, j, last = 0, i, None
+        while j < len(words):
+            w = words[j]
+            if _core(w) in _CONNECT and total:
+                j += 1
+                continue
+            m = _word(w, _THOUSAND_MULT)
+            if m and j + 1 < len(words) and _core(words[j + 1]) in _ALAF:
+                total += _THOUSAND_MULT[m] * 1000
+                j += 2
+                last = j
+                continue
+            for table in (_KILO, _HUNDREDS, _TENS):
+                k = _word(w, table)
+                if k:
+                    total += table[k]
+                    j += 1
+                    last = j
+                    break
+            else:
+                break
+        if total and last and last < len(words) and _core(words[last]) in _CURRENCY:
+            out.append(str(total))
+            i = last
+            continue
+        out.append(words[i])
+        i += 1
+    return " ".join(out)
+
+
+# =============================================================================
+# 2. incident_type — par PRIORITÉ (un message ne décrit qu'un incident)
+# =============================================================================
 _TYPE_RULES = [
-    (r"bl[ae]3|بلع|بلعا|aval[ée]e?|swallow|kla(?:ha|t)|شداتها|GAB\s+(?:khda|ched|cheddha)|"
-     r"(?:guichet|gab|dab|atm)\W+(?:\w+\W+){0,4}?(?:khda|chd|bl3|كلا|بلع|garda|gard[ée])", "card_swallowed_atm"),
-    (r"t?sr[a9]?9|sr9|sar9|tsra9|سرق|تسرق|سرقو|vol[ée]?e?\b|volé|stolen|chefra|cheffar|شفار", "stolen_card"),
-    (r"ma\s*drt(?:ha|hach|ihach|ch)?|ma\s*dertch|ما\s*درت|ما\s*درتهاش|op[ée]ration\s+(?:non\s+reconnue|que\s+je)|"
-     r"transaction\s+(?:non|inconnue)|non\s+reconnue|pr[ée]l[èe]vement|ma\s*3reft(?:ch|hach)\s+(?:had|hadi)|"
-     r"khrjo\s+(?:mn|men)|t9t3o|tqt3o|تقطعو|خرجو\s+من|عملية\s+ما", "unrecognized_transaction"),
-    (r"virement|virment|transfert|تحويل|فيرمون|فيرمان|sift\w*\s+(?:l?flous|lflouss)|"
-     r"ma\s*wsal(?:ch|ouch|hach)|ما\s*وصل", "failed_transfer"),
-    (r"da3[eaiu]?t|ضاع|ضاعت|tl[ae]f|tlfat|tlft|تلف|تلفت|perdu|perte|lost|ta7[e]?t|taht|طاحت|"
-     r"ma\s*l9it(?:ha|hach)|ما\s*لقيتهاش|mabqatch\s+3ndi", "lost_card"),
+    ("failed_transfer",
+     r"vi?r[e]?ment|viement|virment|transfert|تحويل|فيرمون|فيرمان|lmostafid|المستفيد|b[ée]n[ée]ficiaire"),
+    ("card_swallowed_atm",
+     r"bl[ae]3|tbl3|tbel3|tbla3|بلع|تبلع|aval[ée]|coinc[ée]|swallow|tsr[t]at|tsertat|تسرط|"
+     r"mchat\s+f\s*(?:l\s*)?(?:guichi|gichi|gab|mwazi3|guichet)|مشات\s+فال|kla(?:ha|t)\s+l?\s*(?:gab|guichi)"),
+    ("unrecognized_transaction",
+     r"kh?asm|khamou|خصم|خصمو|ma\s*drt(?:ou|o|ha|ihach)|ما\s*درت(?:و|ه)|reconna[iî]|pas\s+effectu|non\s+reconnu|"
+     r"pr[ée]l[èe]vement|عملية\s+(?:\S+\s+){0,6}?ما\s*درت|op[ée]ration\s+(?:\S+\s+){0,6}?(?:pas|non)|ma\s*kan3rfouch"),
+    ("stolen_card",
+     r"t?sr[a]?9|sar9|سرق|تسرق|vol[ée]|\bvol\b|kriss|كريسا|tgriss|grissa|دوها|dawha|daw?houli|chefra|شفار|stolen"),
+    ("lost_card",
+     r"da3[ae]t|dia3|di3t|ضاع|ضيع|perdu|perte|disparu|tl[ae]f(?:at|et|t)\b|تلف|ta7[e]?t|taht|طاحت|"
+     r"ma\s*l9it(?:ha|hach)|ما\s*لقيتهاش|lost"),
 ]
-_TYPE_RX = [(re.compile(rx, re.IGNORECASE), t) for rx, t in _TYPE_RULES]
-_NEGATION = re.compile(r"(?:machi|ماشي|pas|ma\s+kan(?:et|tch)?)\s*$", re.IGNORECASE)
+_TYPE_RX = [(t, re.compile(rx, re.IGNORECASE)) for t, rx in _TYPE_RULES]
 
 
 def find_incident_type(text: str):
-    best = None  # (position, type)
-    for rx, t in _TYPE_RX:
-        for m in rx.finditer(text):
-            if _NEGATION.search(text[max(0, m.start() - 12):m.start()]):
-                continue                     # « machi tsr9at, da3et » -> pas stolen
-            if best is None or m.start() > best[0]:
-                best = (m.start(), t)
-    return best[1] if best else None
+    for t, rx in _TYPE_RX:
+        if rx.search(text):
+            return t
+    return None
 
 
-# --------------------------------------------------------------- full_name
+# =============================================================================
+# 3. full_name — mot déclencheur puis 2 à 4 mots
+# =============================================================================
 _NAME_CUE = re.compile(
-    r"(?:smiti|smiyti|smitii|ism\s+dyali|ismi|esmi|ana\s+(?:hwa|smiti)?|je\s+m'?appelle|je\s+suis|"
+    r"(?:smiti|smiyti|smitii|ism\s+dyali|ismi|esmi|ana\s+(?:hwa|smiti)?|je\s+m'?appelle|"
     r"mon\s+nom\s+(?:est|c'est|:)|nom\s*:|name\s*:|سميتي|اسمي|الاسم\s+ديالي|أنا|انا|معاك)\s*[:,]?\s*",
     re.IGNORECASE)
 _NAME_STOP = re.compile(
-    r"\b(?:w|o|et|cin|tel|t[ée]l|numero|num[ée]ro|numro|raqm|rqm|carte|carta|la|l|dyali|rani|kan|kont|"
-    r"lbare7|lyoum|bghit|3endi|3ndi|f|fi|men|mn|ou|à|de|du|et|liya|leya|lia|lya|lik|ليا|حيت|و|رقم|"
-    r"ديالي|البطاقة|الكارط|بغيت)\b",
+    r"(?:w|o|et|cin|tel|t[ée]l|numero|num[ée]ro|numro|raqm|rqm|carte|carta|la|l|dyali|rani|kan|kont|"
+    r"lbare7|lyoum|bghit|3endi|3ndi|f|fi|men|mn|ou|à|de|du|liya|leya|lia|lya|lik|ma|ليا|حيت|و|رقم|"
+    r"ديالي|البطاقة|الكارط|بغيت|ما|كنت|نمرتي|tilifon|merci|choukran|cordialement|شكرا)",
     re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-zÀ-ÿ؀-ۿ][A-Za-zÀ-ÿ؀-ۿ'\-]*")
 
@@ -63,47 +161,57 @@ _WORD = re.compile(r"[A-Za-zÀ-ÿ؀-ۿ][A-Za-zÀ-ÿ؀-ۿ'\-]*")
 def find_name(text: str):
     found = None
     for m in _NAME_CUE.finditer(text):
-        words = []
+        if m.start() > 0 and re.match(r"[A-Za-z؀-ۿ]", text[m.start() - 1]) and \
+                text[m.start() - 1] not in "و":
+            continue                                   # « ana » au milieu d'un mot
+        words, pos = [], m.end()
         for w in _WORD.finditer(text, m.end()):
-            gap = text[m.end() if not words else words[-1].end():w.start()]
-            if (re.search(r"[\d.,;!?\n،؟]", gap) or _NAME_STOP.fullmatch(w.group())
-                    or any(rx.match(w.group()) for rx, _ in _TYPE_RX)):   # « ta7t », « tsr9at »… = verbe
+            gap = text[pos:w.start()]
+            if re.search(r"[\d.,;!?\n،؟:]", gap) or _NAME_STOP.fullmatch(w.group()) \
+                    or any(rx.match(w.group()) for _, rx in _TYPE_RX):
                 break
-            words.append(w)
+            words.append(w.group())
+            pos = w.end()
             if len(words) == 4:
                 break
-        name = clean_name(" ".join(w.group() for w in words)) if len(words) >= 2 else None
+        name = clean_name(" ".join(words)) if len(words) >= 2 else None
         if name:
-            found = name                     # dernière occurrence valide gagne
+            found = name                               # dernière occurrence valide gagne
     return found
 
 
-# --------------------------------------------------------------- card_last4
+# =============================================================================
+# 4. card_last4 — 4 chiffres juste après un mot « carte »
+# =============================================================================
 _CARD_CUE = re.compile(
-    r"(?:carte|carta|card|bita9a|bitaqa|البطاقة|الكارط|لاكارط|ar9am|chiffres|digits|termin\w*|"
-    r"\*{2,}|x{2,}|آخر|lkhrin|akhir|lakhrin)", re.IGNORECASE)
-_FOUR = re.compile(r"(?<![\d.,])(\d{4})(?![\d.,]|\s*(?:dh|mad|dirham|درهم|-\d))", re.IGNORECASE)
+    r"(?:carte|carta|card|bita9a|bitaqa|البطاقة(?!\s+الوطنية)|الكارط|لاكارط|ar9am|chiffres|digits|"
+    r"finissant|katsali|كتسالي|\*{2,}|آخر|akhir)", re.IGNORECASE)
+_FOUR = re.compile(r"(?<!\d)(\d{4})(?!\d|[.,]\d|\s*(?:dh|mad|dirham|درهم))", re.IGNORECASE)
 
 
 def find_last4(text: str):
     found = None
     for m in _CARD_CUE.finditer(text):
-        window = text[m.start():m.end() + 45]
-        for d in _FOUR.finditer(window):
-            v = clean_last4(d.group(1))
-            if v and not re.fullmatch(r"(19|20)\d\d", v):   # 2026 = une année, pas une carte
-                found = v
-                break
+        win = text[m.end():m.end() + 30]
+        d = _FOUR.search(win)
+        # une année de date (18/09/2026, 2026-09-18, "fi 2026") n'est pas un numéro de carte
+        is_year = d and re.fullmatch(r"(19|20)\d\d", d.group(1)) and (
+            re.search(r"[/\-]\s*$", win[:d.start()]) or re.match(r"\s*[/\-]\d", win[d.end():])
+            or re.search(r"(?:fi|f|en|sana|عام|سنة|في)\s*$", win[:d.start()], re.IGNORECASE))
+        if d and not is_year:
+            found = clean_last4(d.group(1))
     full = re.findall(r"(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)", text)
-    if full:                                               # numéro complet donné
+    if full:
         found = clean_last4(full[-1]) or found
     return found
 
 
-# --------------------------------------------------------------- amount_mad
+# =============================================================================
+# 5. amount_mad — nombre + devise, ou après « montant / المبلغ » ; jamais un solde
+# =============================================================================
 _AMOUNT = re.compile(
-    r"(\d[\d\s.,]*\d|\d)\s*(?:dh|dhs|mad|dirhams?|درهم|دراهم|درهم|ريال)\b|"
-    r"(?:montant|mablagh|lmablagh|المبلغ|somme)\s*(?:de|dyal|ديال|:|est|howa)?\s*(\d[\d\s.,]*\d|\d)",
+    r"(\d[\d\s.,]*\d|\d)\s*(?:dh|dhs|mad|dirhams?|درهم|دراهم)(?![A-Za-z])|"
+    r"(?:montant|mablagh|lmablagh|المبلغ|somme)\s*(?:de|dyal|ديال|:|est|howa)?\s*(?:\S+\s+){0,3}?(\d[\d\s.,]*\d|\d)",
     re.IGNORECASE)
 
 
@@ -111,35 +219,40 @@ def find_amount(text: str):
     vals = []
     for m in _AMOUNT.finditer(text):
         v = parse_amount((m.group(1) or m.group(2) or "").strip())
-        if v:
+        if v and not is_balance(v, text):
             vals.append(v)
-    return vals[-1] if vals else None       # B filtre ensuite les soldes (is_balance)
+    return vals[-1] if vals else None
 
 
-# --------------------------------------------------------------- city
+# =============================================================================
+# 6. city
+# =============================================================================
 def find_city(text: str):
-    toks = re.split(r"[\s,.;!?،]+", text)
+    toks = [t for t in re.split(r"[\s,.;!?،؟]+", text) if t]
     found = None
     for i, tok in enumerate(toks):
         for cand in (tok, " ".join(toks[i:i + 2])):       # « dar lbida », « الدار البيضاء »
-            c = clean_city(cand) if cand else None
+            c = clean_city(cand)
             if c:
                 found = c
     return found
 
 
-# --------------------------------------------------------------- hors périmètre
-_BANK_WORDS = re.compile(
-    r"carte|carta|card|bita9a|بطاقة|الكارط|compte|كونط|virement|تحويل|flous|فلوس|argent|dh\b|درهم|"
-    r"gab|guichet|banque|bank|بنك|cin|chikaya|شكاية|réclamation|plainte|transaction|opération",
-    re.IGNORECASE)
-_GREETING = re.compile(r"^\W*(salam|slm|bonjour|bonsoir|hello|hi|ahlan|السلام|سلام)\b", re.IGNORECASE)
+# =============================================================================
+# 7. hors périmètre
+# =============================================================================
+_COMPLAINT = re.compile(r"nchki|chikaya|شكاية|نشكي|r[ée]clamation|probl[èe]me|mochkil|مشكل|incident",
+                        re.IGNORECASE)
+_GREETING = re.compile(r"^\W*(salam|slm|bonjour|bonsoir|hello|hi|ahlan|سلام|السلام|مرحبا)\b", re.IGNORECASE)
 
 
-# --------------------------------------------------------------- API
+# =============================================================================
+# API
+# =============================================================================
 def extract(user_turns, today: str) -> dict:
     turns = [user_turns] if isinstance(user_turns, str) else list(user_turns or [])
-    text = "\n".join(turns)
+    raw = "\n".join(turns)
+    text = normalize_numbers(raw)
     f = {k: None for k in FIELDS}
     f["incident_type"] = find_incident_type(text)
     f["full_name"] = find_name(text)
@@ -150,10 +263,9 @@ def extract(user_turns, today: str) -> dict:
     f["incident_date"] = find_date(text, today)
     f["city"] = find_city(text)
 
-    # ville / date seules ne suffisent pas (« chno l meteo f rabat ? »)
     core = [f[k] for k in ("incident_type", "full_name", "cin", "phone", "card_last4", "amount_mad")]
-    if not any(core) and not _BANK_WORDS.search(text) and not (
-            _GREETING.search(text) and len(text.split()) <= 4):
+    if not any(core) and not _COMPLAINT.search(text) and not (
+            _GREETING.search(text) and len(text.split()) <= 3):
         return {"status": "out_of_scope", "fields": {k: None for k in FIELDS}, "missing": []}
 
     missing = [k for k in required_fields(f["incident_type"]) if f[k] is None]
