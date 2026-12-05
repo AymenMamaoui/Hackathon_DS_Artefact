@@ -3,3 +3,4 @@
 actions_log.jsonl
 .env
 banking_data/
+models/

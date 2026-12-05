@@ -11,6 +11,7 @@ Le résultat passe ensuite par validate() de B (agent/validate.py) : c'est un BR
 """
 from __future__ import annotations
 
+import os
 import re
 
 from banking_schema import FIELDS, required_fields
@@ -123,7 +124,7 @@ _TYPE_RULES = [
      r"vi?r[e]?ment|viement|virment|transfert|تحويل|فيرمون|فيرمان|lmostafid|المستفيد|b[ée]n[ée]ficiaire"),
     ("card_swallowed_atm",
      r"bl[ae]3|tbl3|tbel3|tbla3|بلع|تبلع|aval[ée]|coinc[ée]|swallow|tsr[t]at|tsertat|تسرط|"
-     r"mchat\s+f\s*(?:l\s*)?(?:guichi|gichi|gab|mwazi3|guichet)|مشات\s+فال|kla(?:ha|t)\s+l?\s*(?:gab|guichi)"),
+     r"mchat\b.{0,30}?\bf\s*(?:l\s*)?(?:guichi|gichi|gab|mwazi3|guichet)\b|مشات\s+فال|kla(?:ha|t)\s+l?\s*(?:gab|guichi)"),
     ("unrecognized_transaction",
      r"kh?asm|khamou|خصم|خصمو|ma\s*drt(?:ou|o|ha|ihach)|ما\s*درت(?:و|ه)|reconna[iî]|pas\s+effectu|non\s+reconnu|"
      r"pr[ée]l[èe]vement|عملية\s+(?:\S+\s+){0,6}?ما\s*درت|op[ée]ration\s+(?:\S+\s+){0,6}?(?:pas|non)|ma\s*kan3rfouch"),
@@ -131,7 +132,10 @@ _TYPE_RULES = [
      r"t?sr[a]?9|sar9|سرق|تسرق|vol[ée]|\bvol\b|kriss|كريسا|tgriss|grissa|دوها|dawha|daw?houli|chefra|شفار|stolen"),
     ("lost_card",
      r"da3[ae]t|dia3|di3t|ضاع|ضيع|perdu|perte|disparu|t[ae]?l[ae]?f(?:at|et|t)\b|تلف|ta7[e]?t|taht|طاحت|"
-     r"ma\s*l9it(?:ha|hach)|ما\s*لقيتهاش|lost"),
+     r"ma\s*l9it(?:ha|hach)|ما\s*لقيتهاش|lost|"
+     # « mchat liya la carte » = elle est partie (si c'est dans un GAB, la règle GAB passe avant)
+     r"mchat\s+(?:(?:li|lia|liya|leya|lya|lih?a)\s+)?(?:la\s+|l\s*)?(?:carte|karta|kart|bita9a|bitaqa)|"
+     r"مشات\s+(?:ليا\s+|لي\s+)?(?:الكارط|لاكارط|البطاقة|الكارطة)"),
 ]
 _TYPE_RX = [(t, re.compile(rx, re.IGNORECASE)) for t, rx in _TYPE_RULES]
 
@@ -243,7 +247,10 @@ def find_city(text: str):
 # =============================================================================
 # 7. hors périmètre
 # =============================================================================
-_COMPLAINT = re.compile(r"nchki|chikaya|شكاية|نشكي|r[ée]clamation|probl[èe]me|mochkil|مشكل|incident",
+_COMPLAINT = re.compile(r"nchki|chikaya|شكاية|نشكي|r[ée]clamation|probl[èe]me|mochkil|مشكل|incident|"
+                        # parler de sa carte ou d'un virement = dans le périmètre (on demandera quoi)
+                        r"\b(?:la\s+|l)?(?:carte|carta|karta|kart|bita9a|bitaqa|cb|gab|guichi)\b|"
+                        r"الكارط|لاكارط|البطاقة(?!\s+الوطنية)|كارط|virement|فيرمون|تحويل",
                         re.IGNORECASE)
 _GREETING = re.compile(r"^\W*(salam|slm|bonjour|bonsoir|hello|hi|ahlan|سلام|السلام|مرحبا)\b", re.IGNORECASE)
 
@@ -251,12 +258,54 @@ _GREETING = re.compile(r"^\W*(salam|slm|bonjour|bonsoir|hello|hi|ahlan|سلام|
 # =============================================================================
 # API
 # =============================================================================
+# =============================================================================
+# 8. DarijaBERT (optionnel) : vecteur du message comparé aux prototypes des 5 types
+# =============================================================================
+#   INCIDENT_MODE=hybrid (défaut) : regex d'abord, DarijaBERT si la regex ne trouve rien
+#   INCIDENT_MODE=bert            : DarijaBERT d'abord, regex si DarijaBERT n'est pas sûr
+#   INCIDENT_MODE=regex           : regex seule
+#   INCIDENT_CLF_DIR=models/incident_clf (dossier produit par `python3 -m agent.incident_clf train`)
+_CLF = {"model": None, "tried": False}
+
+
+def get_classifier():
+    """Charge le modèle UNE fois ; None s'il n'est pas entraîné ou si torch manque."""
+    if not _CLF["tried"]:
+        _CLF["tried"] = True
+        if os.environ.get("INCIDENT_MODE", "hybrid") != "regex":
+            from pathlib import Path
+            d = Path(os.environ.get("INCIDENT_CLF_DIR")
+                     or Path(__file__).resolve().parent.parent / "models" / "incident_clf")
+            if (d / "prototypes.pt").exists():
+                try:
+                    from agent.incident_clf import IncidentClassifier
+                    _CLF["model"] = IncidentClassifier(d, threshold=float(os.environ.get("INCIDENT_THRESHOLD", 0.6)))
+                except Exception as e:                      # la démo ne doit jamais planter
+                    print(f"[incident_clf] désactivé : {type(e).__name__}: {e}")
+    return _CLF["model"]
+
+
+def classify_incident(turns, text):
+    regex = find_incident_type(text)
+    clf = get_classifier()
+    if clf is None:
+        return regex
+    mode = os.environ.get("INCIDENT_MODE", "hybrid")
+    if mode == "hybrid" and (regex or not _COMPLAINT.search(text)):
+        return regex        # regex sûre, ou message hors domaine (pas de carte/virement) : pas de BERT
+    try:
+        bert = clf.predict(turns)["incident_type"]
+    except Exception:
+        bert = None
+    return bert or regex
+
+
 def extract(user_turns, today: str) -> dict:
     turns = [user_turns] if isinstance(user_turns, str) else list(user_turns or [])
     raw = "\n".join(turns)
     text = normalize_numbers(raw)
     f = {k: None for k in FIELDS}
-    f["incident_type"] = find_incident_type(text)
+    f["incident_type"] = classify_incident(turns, text)
     f["full_name"] = find_name(text)
     f["cin"] = parse_single("cin", text, today)
     f["phone"] = parse_single("phone", text, today)

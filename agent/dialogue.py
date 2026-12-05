@@ -55,6 +55,32 @@ QUESTIONS = {
         "amount_mad": "Quel est le montant ?",
     },
 }
+# « il me manque : ... » : on dit au client TOUT ce qui manque, puis on demande le premier
+FIELD_NAMES = {
+    "arabic": {"full_name": "الاسم الكامل", "cin": "رقم البطاقة الوطنية", "phone": "رقم التيليفون",
+               "incident_type": "شنو وقع", "incident_date": "فوقاش وقع", "card_last4": "آخر 4 أرقام ديال البطاقة",
+               "city": "المدينة", "amount_mad": "المبلغ"},
+    "arabizi": {"full_name": "smiytek kamla", "cin": "numéro CIN", "phone": "numéro dyal tilifon",
+                "incident_type": "chno w9a3", "incident_date": "fo9ach w9a3", "card_last4": "akhir 4 ar9am dyal la carte",
+                "city": "lmdina", "amount_mad": "lmablagh"},
+    "french": {"full_name": "votre nom complet", "cin": "votre CIN", "phone": "votre téléphone",
+               "incident_type": "ce qui s'est passé", "incident_date": "la date", "card_last4": "les 4 derniers chiffres de la carte",
+               "city": "la ville", "amount_mad": "le montant"},
+}
+MISSING_INTRO = {"arabic": ("باش نكمل التصريح ديالك خاصني: ", " و "),
+                 "arabizi": ("Bach nkemmel tasri7 dyalek khassni: ", " w "),
+                 "french": ("Pour compléter votre déclaration, il me manque : ", " et ")}
+
+
+def missing_sentence(fields, style):
+    names = [FIELD_NAMES[style][f] for f in fields]
+    if len(names) < 2:
+        return ""
+    intro, last_sep = MISSING_INTRO[style]
+    sep = "، " if style == "arabic" else ", "
+    return intro + sep.join(names[:-1]) + last_sep + names[-1] + ". "
+
+
 NOT_UNDERSTOOD = {"arabic": "سمح ليا، ما فهمتش مزيان. ", "arabizi": "smeh liya, ma fhemtch mzyan. ",
                   "french": "Désolé, je n'ai pas bien compris. "}
 OUT_OF_SCOPE = {"arabic": "نقدر نعاونك غير فالتصريح بمشاكل الكارط والتحويلات البنكية.",
@@ -265,7 +291,7 @@ class Conversation:
             if self.asks.get(f, 0) < self.MAX_ASKS_PER_FIELD:
                 self.pending = f
                 self.asks[f] = self.asks.get(f, 0) + 1
-                return QUESTIONS[style][f]
+                return missing_sentence(self.missing, style) + QUESTIONS[style][f]
         # trop d'échecs : on n'insiste pas, C décidera (escalate_to_human)
         self.pending = None
         return {"arabic": "غادي نحولك لمستشار باش يكمل معاك.",

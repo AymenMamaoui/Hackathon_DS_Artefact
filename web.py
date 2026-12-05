@@ -85,7 +85,8 @@ class Handler(BaseHTTPRequestHandler):
                 from agent.responder import AtlasResponder
                 r = AtlasResponder.from_env()
                 atlas = (r.url or r.model) if r else None
-            self._send(200, {"today": CONFIG["today"], "atlas": atlas, "fields": FIELDS})
+            self._send(200, {"today": CONFIG["today"], "atlas": atlas, "fields": FIELDS,
+                             "darijabert": CONFIG.get("darijabert")})
         elif self.path == "/api/log":
             self._send(200, {"log": read_log()})
         else:
@@ -278,7 +279,7 @@ $("#newBtn").addEventListener("click", async ()=>{
 
 fetch("/api/info").then(r=>r.json()).then(j=>{
   FIELDS = j.fields; renderState(null);
-  $("#meta").textContent = `today = ${j.today} · Atlas : ${j.atlas ? "ON ("+j.atlas+")" : "OFF (réponses du code)"}`;
+  $("#meta").textContent = `today = ${j.today} · DarijaBERT : ${j.darijabert ? "ON" : "OFF (regex)"} · Atlas : ${j.atlas ? "ON ("+j.atlas+")" : "OFF (réponses du code)"}`;
 });
 renderState(null); refreshLog();
 </script>
@@ -298,6 +299,12 @@ def main():
     CONFIG.update(today=args.today, use_atlas=not args.no_atlas)
     if not args.keep_log:
         clean_start()
+    # DarijaBERT (incident_type) chargé AVANT le 1er message, sinon le 1er tour est lent
+    from agent.extract import get_classifier
+    print("Chargement DarijaBERT (incident_type)…")
+    CONFIG["darijabert"] = get_classifier() is not None
+    print("DarijaBERT :", "ON (regex + prototypes)" if CONFIG["darijabert"] else
+          "OFF (pas de models/incident_clf : regex seule)")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Interface : http://localhost:{args.port}   (today={args.today}, Ctrl+C pour arrêter)")
     try:

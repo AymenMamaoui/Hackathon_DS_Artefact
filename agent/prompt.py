@@ -63,7 +63,8 @@ def describe_intent(kind: str, field: str | None, action: dict | None, id_event:
 def _describe(kind: str, field: str | None, action: dict | None) -> str:
     if kind == "ask" and field:
         return (f"La déclaration est INCOMPLÈTE. Remercie brièvement si le client a donné une information, "
-                f"puis demande-lui uniquement : {FIELD_LABELS.get(field, field)}.")
+                f"dis-lui ce qui manque encore (liste « missing » de l'état), "
+                f"puis pose UNE seule question : {FIELD_LABELS.get(field, field)}.")
     if kind == "action" and action:
         tools = ", ".join(a["tool"] for a in action.get("actions", [])) or "aucun"
         return ("La déclaration est COMPLÈTE et le système a agi (outils appelés : "
