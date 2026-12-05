@@ -217,7 +217,7 @@ class Conversation:
         # l'extraction relit TOUTE la conversation : une valeur déjà connue n'est remplacée
         # que si la nouvelle vient du message courant (sinon un vieux CIN faux reviendrait)
         current = {}
-        if self.extract_fn and any(self.decl.values()):
+        if self.extract_fn and (any(self.decl.values()) or self.pending == "full_name"):
             try:
                 current = (self.extract_fn([message], self.today) or {}).get("fields") or {}
             except Exception:
@@ -229,6 +229,10 @@ class Conversation:
             if self.decl[f] is not None and v != self.decl[f] and current.get(f) is None:
                 continue
             self.decl[f] = v
+        # « smiti Othmane Boudi taht liya lbare7 » : la lecture brute prendrait toute la phrase ;
+        # le nom trouvé par l'extraction (qui s'arrête aux mots d'incident) est plus sûr
+        if self.pending == "full_name" and current.get("full_name"):
+            direct = current["full_name"]
         if direct is not None:
             self.decl[self.pending] = direct
         for f, v in correction.items():
