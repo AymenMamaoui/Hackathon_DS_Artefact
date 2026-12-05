@@ -35,11 +35,13 @@ FIELDS = ["full_name", "cin", "phone", "incident_type", "incident_date",
 AGENTS: dict[str, Agent] = {}
 LOCK = threading.Lock()
 CONFIG = {"today": date.today().isoformat(), "use_atlas": True}
+SHARED = {"atlas": None}     # Atlas local chargé une fois au démarrage
 
 
 def get_agent(sid: str) -> Agent:
     if sid not in AGENTS:
-        AGENTS[sid] = Agent(today=CONFIG["today"], use_atlas=CONFIG["use_atlas"])
+        AGENTS[sid] = Agent(today=CONFIG["today"], use_atlas=CONFIG["use_atlas"],
+                            responder=SHARED["atlas"])
     return AGENTS[sid]
 
 
@@ -305,6 +307,17 @@ def main():
     CONFIG["darijabert"] = get_classifier() is not None
     print("DarijaBERT :", "ON (regex + prototypes)" if CONFIG["darijabert"] else
           "OFF (pas de models/incident_clf : regex seule)")
+    if CONFIG["use_atlas"]:
+        from agent.responder import AtlasResponder
+        r = AtlasResponder.from_env()
+        if r and r.local:
+            print(f"Chargement Atlas-Chat ({r.model})…")
+            try:
+                r.load()
+                SHARED["atlas"] = r          # un seul modèle en mémoire pour tous les onglets
+                print("Atlas : ON (local)")
+            except Exception as e:
+                print(f"Atlas : OFF ({type(e).__name__}: {e})")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Interface : http://localhost:{args.port}   (today={args.today}, Ctrl+C pour arrêter)")
     try:

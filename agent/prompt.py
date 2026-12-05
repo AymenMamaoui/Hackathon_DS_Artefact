@@ -77,18 +77,25 @@ def _describe(kind: str, field: str | None, action: dict | None) -> str:
     return "Transmets le message de référence au client."
 
 
+# Prompt COURT pour un petit modèle (2B) : il réécrit UN message, sans historique ni JSON
+# (avec l'historique, il recopiait sa réponse précédente à chaque tour).
+REWRITE = {
+    "arabizi": ("Rewrite this bank assistant message in natural Moroccan Darija written in LATIN letters "
+                "(arabizi, like: 3afak, chno, dyalek). Same meaning, same question, keep every number and "
+                "every code exactly. Do not add anything. Answer with the rewritten message only."),
+    "arabic": ("أعد كتابة رسالة البنك هذه بالدارجة المغربية بالحروف العربية. نفس المعنى ونفس السؤال، "
+               "احتفظ بكل الأرقام كما هي، لا تضف أي شيء. أجب بالرسالة فقط."),
+    "french": ("Reformule ce message d'un assistant bancaire en français naturel et poli. Même sens, même "
+               "question, garde tous les numéros exactement. N'ajoute rien. Réponds uniquement avec le message."),
+}
+
+
 def build_atlas_messages(history: list[dict], message: str, state: dict, style: str,
                          kind: str, field: str | None, template: str, action: dict | None,
                          id_event: str | None = None) -> list[dict]:
-    """history = [{"role": "user"|"assistant", "content": ...}, ...] AVANT le dernier message."""
-    content = INSTRUCTIONS.format(
-        lang=LANG_NAMES.get(style, LANG_NAMES["arabizi"]),
-        state=json.dumps(state, ensure_ascii=False, indent=1),
-        intent=describe_intent(kind, field, action, id_event),
-        template=template,
-        message=message,
-    )
-    msgs = [m for m in history if m["role"] in ("user", "assistant")]
-    while msgs and msgs[0]["role"] != "user":      # Gemma : doit commencer par user et alterner
-        msgs.pop(0)
-    return msgs + [{"role": "user", "content": content}]
+    """Atlas ne décide rien : il reformule le message du code (template).
+    history/state/kind/field/action restent dans la signature (compatibilité) mais ne sont plus envoyés."""
+    style = style if style in REWRITE else "arabizi"
+    content = (REWRITE[style] + chr(10) + chr(10) + "Client: " + message + chr(10)
+               + "Message: " + template + chr(10) + "Rewritten:")
+    return [{"role": "user", "content": content}]

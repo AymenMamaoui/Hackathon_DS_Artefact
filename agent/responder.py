@@ -44,6 +44,19 @@ class AtlasResponder:
             return None
         return cls(url=url, model=os.environ.get("ATLAS_MODEL", "MBZUAI-Paris/Atlas-Chat-2B"), local=local)
 
+    def load(self):
+        """Mode local : charge le modèle une fois (bfloat16 sur GPU : ~5 Go pour le 2B)."""
+        if self.url or self._pipe is not None:
+            return
+        import torch
+        from transformers import pipeline
+        from transformers.utils import logging as hf_logging
+        hf_logging.set_verbosity_error()
+        gpu = torch.cuda.is_available()
+        self._pipe = pipeline("text-generation", model=self.model,
+                              dtype=torch.bfloat16 if gpu else torch.float32,
+                              device=0 if gpu else -1)
+
     def generate(self, messages: list[dict]) -> str | None:
         try:
             if self.url:
@@ -53,9 +66,7 @@ class AtlasResponder:
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
                     return json.load(r)["choices"][0]["message"]["content"].strip()
-            if self._pipe is None:
-                from transformers import pipeline
-                self._pipe = pipeline("text-generation", model=self.model, device_map="auto")
+            self.load()
             out = self._pipe(messages, max_new_tokens=160, do_sample=False)
             return out[0]["generated_text"][-1]["content"].strip()
         except Exception as e:  # Atlas ne doit jamais faire tomber la démo
@@ -63,10 +74,37 @@ class AtlasResponder:
             return None
 
 
-def safe_reply(reply: str | None, template: str, allowed_text: str) -> str:
-    """Garde-fou : la réponse d'Atlas est rejetée si elle invente un chiffre ou perd un numéro."""
-    if not reply or len(reply) > 500 or reply.lstrip().startswith("{"):
+_ARABIC = re.compile(r"[؀-ۿ]")
+
+
+def safe_reply(reply: str | None, template: str, allowed_text: str,
+               style: str | None = None, previous: str | None = None) -> str:
+    """Garde-fou : la réponse d'Atlas est rejetée (-> message du code) si elle
+    invente un chiffre, perd un numéro INC-/ESC-, change d'écriture, se répète,
+    est beaucoup plus longue, ou perd la question."""
+    if not reply:
         return template
+    reply = reply.strip().strip('"').strip()
+    # il recopie parfois « Client: … / Message: … » : on garde seulement le message réécrit
+    lines = [l for l in reply.splitlines() if l.strip()
+             and not re.match(r"\s*(?:client|كليان|الكليان)\s*:", l, re.IGNORECASE)]
+    reply = " ".join(lines)
+    reply = re.sub(r"^\s*(?:Rewritten|Message|R[ée]ponse|مسج|الرسالة)\s*:\s*", "", reply, flags=re.IGNORECASE)
+    if not reply or len(reply) > 500 or reply.startswith("{"):
+        return template
+    if len(reply) > 1.6 * len(template) + 40:
+        return template                                      # il a ajouté des choses
+    arabic_ratio = len(_ARABIC.findall(reply)) / max(1, len(re.findall(r"\w", reply)))
+    if style == "arabic" and arabic_ratio < 0.5:
+        return template                                      # mauvaise écriture
+    if style in ("arabizi", "french") and arabic_ratio > 0.2:
+        return template                                      # arabe au lieu d'arabizi/français
+    if re.match(r"\s*(?:سميتي|اسمي|أنا|انا|smiti|ana|je\s+m'appelle)\b", reply, re.IGNORECASE):
+        return template                                      # il parle à la place du client
+    if previous and reply == previous.strip():
+        return template                                      # il se répète
+    if re.search(r"[?؟]", template) and not re.search(r"[?؟]", reply):
+        return template                                      # la question a disparu
     for ref in re.findall(r"\b(?:INC|ESC)-\d+\b", template):
         if ref not in reply:
             return template                                  # numéro de ticket perdu
@@ -124,11 +162,16 @@ class Agent:
             kind, field = "other", None
 
         reply = template
-        if self.responder is not None:
+        # Atlas-Chat-2B n'écrit pas l'arabizi (il répond en écriture arabe) et ajoute des choses en
+        # français : par défaut on ne l'utilise que pour l'écriture arabe. ATLAS_STYLES=arabic,arabizi,french
+        styles = os.environ.get("ATLAS_STYLES", "arabic").split(",")
+        if self.responder is not None and (self.conv.style or "arabizi") in styles:
             msgs = build_atlas_messages(self.history, message, state, self.conv.style or "arabizi",
                                         kind, field, template, self._action, self.conv.id_event)
             allowed = template + json.dumps(state, ensure_ascii=False) + "\n".join(self.conv.turns) + message
-            reply = safe_reply(self.responder.generate(msgs), template, allowed)
+            prev = next((m["content"] for m in reversed(self.history) if m["role"] == "assistant"), None)
+            reply = safe_reply(self.responder.generate(msgs), template, allowed,
+                               style=self.conv.style, previous=prev)
 
         self.history += [{"role": "user", "content": message}, {"role": "assistant", "content": reply}]
         ver = self._verification

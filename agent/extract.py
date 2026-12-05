@@ -123,7 +123,9 @@ _TYPE_RULES = [
     ("failed_transfer",
      r"vi?r[e]?ment|viement|virment|transfert|تحويل|فيرمون|فيرمان|lmostafid|المستفيد|b[ée]n[ée]ficiaire"),
     ("card_swallowed_atm",
-     r"bl[ae]3|tbl3|tbel3|tbla3|بلع|تبلع|aval[ée]|coinc[ée]|swallow|tsr[t]at|tsertat|تسرط|"
+     r"bl[ae]3|tbl3|tbel3|tbla3|بلع|تبلع|aval[ée]|coinc[ée]|swal+[oa]w|"
+     # « tsrtat » = elle a été avalée : tsrtat, tssrtat, tsertat, tesrtat, srtat, tsartat, srtha…
+     r"\bt?[ae]?s+[ae]?r+[ae]?t+(?:at|et|t|ha|ouha|o)\b|تسرط|سرط|"
      r"mchat\b.{0,30}?\bf\s*(?:l\s*)?(?:guichi|gichi|gab|mwazi3|guichet)\b|مشات\s+فال|kla(?:ha|t)\s+l?\s*(?:gab|guichi)"),
     ("unrecognized_transaction",
      r"kh?asm|khamou|خصم|خصمو|ma\s*drt(?:ou|o|ha|ihach)|ما\s*درت(?:و|ه)|reconna[iî]|pas\s+effectu|non\s+reconnu|"
@@ -172,8 +174,10 @@ def find_name(text: str):
         for w in _WORD.finditer(text, m.end()):
             gap = text[pos:w.start()]
             if re.search(r"[\d.,;!?\n،؟:]", gap) or _NAME_STOP.fullmatch(w.group()) \
-                    or any(rx.match(w.group()) for _, rx in _TYPE_RX):
-                break
+                    or any(rx.match(w.group()) for _, rx in _TYPE_RX) \
+                    or re.match(r"\d", text[w.end():w.end() + 1]) \
+                    or (len(w.group()) <= 2 and re.match(r"\s?\d", text[w.end():w.end() + 2])):
+                break                                  # « as284 », « AS 28467 » : début de CIN, pas un nom
             words.append(w.group())
             pos = w.end()
             if len(words) == 4:
