@@ -20,7 +20,7 @@ import os
 import re
 import urllib.request
 
-from agent.actions import act
+from agent.actions import act, verify_identity
 from agent.dialogue import Conversation
 from agent.extract import extract
 from agent.prompt import build_atlas_messages
@@ -86,16 +86,27 @@ class Agent:
         self.reset()
 
     def reset(self):
-        self.conv = Conversation(extract_fn=extract, today=self.today, act_fn=self._act)
+        self.conv = Conversation(extract_fn=extract, today=self.today, act_fn=self._act,
+                                 verify_fn=self._verify)
         self.history: list[dict] = []
         self._action = None
+        self._verification = None
+
+    def _verify(self, declaration):
+        # même CIN que la fiche déjà lue -> pas de 2e appel à find_customer
+        cached = self.conv.customer if (self.conv.customer or {}).get("cin") == declaration.get("cin") else None
+        res = verify_identity(declaration, cached)
+        self._verification = res
+        return res
 
     def _act(self, declaration, today):
-        self._action = act(declaration, today, lang=STYLE_TO_LANG.get(self.conv.style, "fr"))
+        self._action = act(declaration, today, lang=STYLE_TO_LANG.get(self.conv.style, "fr"),
+                           customer=self.conv.customer if self.conv.identity == "verified" else None)
         return self._action
 
     def step(self, message: str) -> dict:
         self._action = None
+        self._verification = None
         n_turns = len(self.conv.turns)
         template = self.conv.step(message)            # B + A (+ C si complet) : le CODE décide
         state = self.conv.as_prediction()
@@ -115,10 +126,13 @@ class Agent:
         reply = template
         if self.responder is not None:
             msgs = build_atlas_messages(self.history, message, state, self.conv.style or "arabizi",
-                                        kind, field, template, self._action)
+                                        kind, field, template, self._action, self.conv.id_event)
             allowed = template + json.dumps(state, ensure_ascii=False) + "\n".join(self.conv.turns) + message
             reply = safe_reply(self.responder.generate(msgs), template, allowed)
 
         self.history += [{"role": "user", "content": message}, {"role": "assistant", "content": reply}]
+        ver = self._verification
         return {"reply": reply, "template": template, "state": state, "kind": kind,
-                "asked_field": field, "action": self._action}
+                "asked_field": field, "action": self._action,
+                "identity": self.conv.identity, "identity_event": self.conv.id_event,
+                "verification_call": ver.get("call") if ver else None}

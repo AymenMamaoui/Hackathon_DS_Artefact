@@ -48,7 +48,19 @@ Dernier message du client :
 {message}"""
 
 
-def describe_intent(kind: str, field: str | None, action: dict | None) -> str:
+ID_INTENT = {
+    "verified": "Le système vient de VÉRIFIER l'identité du client (CIN + nom/téléphone) : dis-lui que son identité est confirmée. ",
+    "cin_not_found": "La vérification d'identité a ÉCHOUÉ : aucun client avec ce CIN. Dis-le poliment. ",
+    "mismatch": "La vérification d'identité a ÉCHOUÉ : les informations ne correspondent pas au dossier. Dis-le poliment sans révéler le dossier. ",
+    "card_not_owned": "La carte donnée n'appartient pas au client. Dis-le poliment. ",
+}
+
+
+def describe_intent(kind: str, field: str | None, action: dict | None, id_event: str | None = None) -> str:
+    return ID_INTENT.get(id_event, "") + _describe(kind, field, action)
+
+
+def _describe(kind: str, field: str | None, action: dict | None) -> str:
     if kind == "ask" and field:
         return (f"La déclaration est INCOMPLÈTE. Remercie brièvement si le client a donné une information, "
                 f"puis demande-lui uniquement : {FIELD_LABELS.get(field, field)}.")
@@ -65,12 +77,13 @@ def describe_intent(kind: str, field: str | None, action: dict | None) -> str:
 
 
 def build_atlas_messages(history: list[dict], message: str, state: dict, style: str,
-                         kind: str, field: str | None, template: str, action: dict | None) -> list[dict]:
+                         kind: str, field: str | None, template: str, action: dict | None,
+                         id_event: str | None = None) -> list[dict]:
     """history = [{"role": "user"|"assistant", "content": ...}, ...] AVANT le dernier message."""
     content = INSTRUCTIONS.format(
         lang=LANG_NAMES.get(style, LANG_NAMES["arabizi"]),
         state=json.dumps(state, ensure_ascii=False, indent=1),
-        intent=describe_intent(kind, field, action),
+        intent=describe_intent(kind, field, action, id_event),
         template=template,
         message=message,
     )
